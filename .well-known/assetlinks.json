@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "io.github.water_reminder_app.twa",
+        "sha256_cert_fingerprints": ["13:92:59:81:19:C1:AB:4C:8A:26:C4:21:B1:A4:BF:7E:73:30:39:A2:37:5C:7A:82:4A:8E:1C:5F:8A:F4:BE:55"]
+      }
+    }]
