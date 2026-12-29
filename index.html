@@ -630,6 +630,7 @@ nav.bar a.mid:active .dia{transform:rotate(45deg) scale(.92)}
       <button class="btn pri grow" type="button" id="bConnect" aria-pressed="false">Connect real bottle</button>
       <button class="btn grow" type="button" id="bDemo" aria-pressed="true">Use demo bottle</button>
     </div>
+    <div class="row"><button class="btn grow" type="button" id="bArd" aria-pressed="false">Connect Arduino (test)</button></div>
     <p class="small" id="bleNote" role="status"></p>
     <dl class="kv" id="gatt"></dl>
   </div>
@@ -773,6 +774,41 @@ class Ble{
   disconnect(){this.stopped=true;clearTimeout(this.timer);try{if(this.dev&&this.dev.gatt.connected)this.dev.gatt.disconnect();}catch(e){}}
 }
 
+/* Arduino Uno + HC-05 test bottle: classic Bluetooth, read only, lines like "L,640" */
+class Ard{
+  constructor(app){this.app=app;this.port=null;this.reader=null;this.stopped=false;this.seen=0;this.watch=null;}
+  async start(){
+    this.app.conn('connecting');
+    this.port=await navigator.serial.requestPort();
+    await this.port.open({baudRate:9600});
+    if(this.stopped){this.port.close().catch(()=>{});return;}
+    this.watch=setInterval(()=>{if(!document.hidden&&A.conn==='on'&&Date.now()-this.seen>5000)this.app.conn('lost');},1000);
+    this.read();
+  }
+  async read(){
+    const dec=new TextDecoder();let buf='';
+    try{
+      this.reader=this.port.readable.getReader();
+      for(;;){
+        const {value,done}=await this.reader.read();if(done)break;
+        buf+=dec.decode(value,{stream:true});
+        const lines=buf.split('\n');buf=lines.pop().slice(-40);
+        for(const l of lines)this.line(l.trim());
+      }
+    }catch(e){}
+    try{this.reader.releaseLock();await this.port.close();}catch(e){}
+    if(!this.stopped){clearInterval(this.watch);this.app.conn('off');$('bleNote').textContent='Arduino disconnected. Press Connect Arduino again.';}
+  }
+  line(l){
+    const m=/^L,(\d{1,4})$/.exec(l);if(!m||this.stopped)return;
+    this.seen=Date.now();
+    if(A.conn!=='on'){this.app.conn('on');$('bleNote').textContent='Receiving readings from the Arduino.';}
+    this.app.state({level:Math.min(CAP,+m[1]),collar:0,lever:0,strokes:0,uv:true,battery:100,charging:false});
+  }
+  async write(){throw new Error('The Arduino test only receives readings');}
+  disconnect(){this.stopped=true;clearInterval(this.watch);if(this.reader)this.reader.cancel().catch(()=>{});}
+}
+
 /* ---------- packing for the bottle ---------- */
 const u16=v=>[v&255,(v>>8)&255];
 const packSched=()=>new Uint8Array([A.sched.en?1:0,...u16(A.sched.interval),...u16(A.sched.start),...u16(A.sched.end),(A.sched.buzz?1:0)|(A.sched.led?2:0),...u16(A.goal)]);
@@ -893,7 +929,7 @@ function paintNow(){
   const key=A.range+'|'+dayKey()+'|'+it+'|'+A.goal+'|'+A.mode+'|'+new Date().getHours();
   if(renderChart.k!==key){renderChart.k=key;renderChart();}
   $('simCard').hidden=A.mode!=='demo';
-  $('bDemo').setAttribute('aria-pressed',String(A.mode==='demo'));
+  $('bDemo').setAttribute('aria-pressed',String(A.mode==='demo'));$('bArd').setAttribute('aria-pressed',String(A.mode==='ard'));
   $('bConnect').setAttribute('aria-pressed',String(A.mode==='ble'));
   document.dispatchEvent(new Event('hc:paint'));
 }
@@ -1027,24 +1063,32 @@ oc.addEventListener('click',()=>oledTick(true));
 $('gatt').innerHTML=Object.entries({Service:UUID.svc,'Level (read, notify)':UUID.level,'State (read, notify)':UUID.state,'Schedule (read, write)':UUID.sched,'Screen pages, 6 bytes (read, write)':UUID.oled,'Sprite (write)':UUID.sprite,'Time (write)':UUID.time}).map(([k,v])=>'<dt>'+k+'</dt><dd class="num">'+v+'</dd>').join('');
 
 async function useDemo(){
-  if(bottle)bottle.disconnect();A.mode='demo';store.set('mode','demo');bottle=new Sim(app);bottle.start();
+  if(bottle)bottle.disconnect();A.mode='demo';store.set('mode','demo');A.prev=null;bottle=new Sim(app);bottle.start();
   $('simCollar').textContent='Open collar';$('simCollar').setAttribute('aria-pressed','false');$('simAway').textContent='Go out of range';$('simAway').setAttribute('aria-pressed','false');
   $('bleNote').textContent='Demo bottle running. Data is example data.';renderChart.k=null;paint();
 }
 async function useBle(){
   const b=new Ble(app);
   if(!b.supported()){$('bleNote').textContent='Bluetooth is not available here. Open this app in Chrome on Android over HTTPS, outside any preview window.';toast('Bluetooth not available in this browser.');return;}
-  if(bottle)bottle.disconnect();A.mode='ble';store.set('mode','ble');bottle=b;renderChart.k=null;paint();
+  if(bottle)bottle.disconnect();A.mode='ble';store.set('mode','ble');A.prev=null;bottle=b;renderChart.k=null;paint();
   try{await b.start();$('bleNote').textContent='Connected. Settings were sent to the bottle.';}
   catch(e){const cancelled=e&&e.name==='NotFoundError';$('bleNote').textContent=cancelled?'No bottle chosen. Wake it by moving the lever or twisting the collar, then try again.':'Could not connect: '+(e&&e.message?e.message:'unknown error')+'. Move closer and try again.';
     if(!cancelled&&b.dev){b.retry();}}
   paint();
 }
+async function useArd(){
+  if(!navigator.serial){$('bleNote').textContent='This browser cannot use classic Bluetooth. Open the site in an up to date Chrome.';toast('Open this in Chrome.');return;}
+  if(bottle)bottle.disconnect();A.mode='ard';store.set('mode','ard');A.prev=null;const a=new Ard(app);bottle=a;renderChart.k=null;paint();
+  $('bleNote').textContent='Choose HC-05 in the list.';
+  try{await a.start();if(A.conn!=='on')$('bleNote').textContent='Port open. Waiting for readings from the Arduino.';}
+  catch(e){if(bottle!==a)return;a.disconnect();app.conn('off');$('bleNote').textContent=e&&e.name==='NotFoundError'?'Nothing chosen. Pair the HC-05 in phone Bluetooth settings first.':'Could not connect. Check the Arduino is powered and try again.';}
+}
+$('bArd').addEventListener('click',useArd);
 $('bDemo').addEventListener('click',useDemo);$('bConnect').addEventListener('click',useBle);
 
 /* ---------- boot ---------- */
 loadRemind();renderPages();
-if(A.mode==='ble'){A.conn='off';$('bleNote').textContent='Press Connect real bottle to pair again.';bottle=new Ble(app);}else{useDemo();}
+if(A.mode==='ble'){A.conn='off';$('bleNote').textContent='Press Connect real bottle to pair again.';bottle=new Ble(app);}else if(A.mode==='ard'){A.conn='off';$('bleNote').textContent='Press Connect Arduino to connect again.';bottle=new Ard(app);}else{useDemo();}
 route();paint();oledTick(false);drawEd();
 setInterval(()=>{if(!document.hidden&&route.cur==='bottle')oledTick(true);},2600);
 setInterval(()=>{if(A.conn!=='demo'&&A.conn!=='on')paint();},15000);
